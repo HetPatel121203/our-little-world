@@ -6,9 +6,20 @@ const MAX_PHOTOS = 700;
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(freshPage().catch(() => {}));
 });
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => e.waitUntil(takeOver()));
+/** Pages still running a version from before the app could update itself are moved to the new one, once. */
+async function takeOver() {
+  const c = await caches.open(SHELL);
+  const old = await c.match(self.registration.scope);
+  await self.clients.claim();
+  if (!old) return void freshPage().catch(() => {}); // first time here: just save the app
+  if (/<meta name="build"/.test(await old.text())) return;
+  const res = await freshPage(true).catch(() => null);
+  if (!res) return;
+  const tabs = await self.clients.matchAll({ type: 'window' });
+  tabs.forEach((t) => t.navigate(t.url).catch(() => {})); // not awaited: pages can't load until this has finished
+}
 
 const trim = async (name, max) => {
   const c = await caches.open(name);
@@ -36,16 +47,17 @@ async function saved(name, key, req, max) {
 }
 
 /** Gets the newest page and saves the files it needs, so the next open is instant too. */
-async function freshPage() {
+async function freshPage(wait) {
   const key = self.registration.scope;
-  const res = await fetch(key, { cache: 'no-cache' });
+  const res = await fetch(`${key}?now=${Date.now()}`, { cache: 'no-store' });
   if (!res.ok) return res;
   const html = await res.clone().text();
   const files = [...html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)].map((m) => new URL(m[1], key).href);
-  Promise.all(files.map((f) => saved(SHELL, f, f)))
+  const done = Promise.all(files.map((f) => saved(SHELL, f, f)))
     .then(() => keep(SHELL, key, new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })))
     .then(() => tidy(files))
     .catch(() => {});
+  if (wait) await done;
   return res;
 }
 /** Old versions of the app's own files are no longer needed. */
